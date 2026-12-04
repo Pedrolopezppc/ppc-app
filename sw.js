@@ -1,8 +1,8 @@
 /* PPC App · service worker: la app abre al instante y funciona aunque la conexión sea mala.
    Los datos (Supabase) nunca se guardan aquí: siempre van y vienen del servidor. */
-const VERSION = '202612031520';
+const VERSION = '202612041605';
 const CACHE = 'ppc-' + VERSION;
-const CORE = ['./', 'index.html', 'config.js', 'manifest.webmanifest', 'icons/logo.png', 'icons/brand.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png'];
+const CORE = ['./', 'index.html', 'config.js', 'manifest.webmanifest', 'icons/logo.png', 'icons/brand.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png', 'icons/badge-96.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('ppc-') && k !== CACHE && k !== 'ppc-libs').map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
@@ -18,4 +18,24 @@ self.addEventListener('fetch', e => {
   if (/cdnjs\.cloudflare\.com|fonts\.(googleapis|gstatic)\.com/.test(u.hostname)) {
     e.respondWith(caches.open('ppc-libs').then(c => c.match(r).then(m => { const f = fetch(r).then(res => { if (res.ok || res.type === 'opaque') c.put(r, res.clone()); return res; }).catch(() => m); return m || f; })));
   }
+});
+
+/* Notificaciones (Web Push): la función «push» de Supabase envía {title, body, url, tag} cifrado */
+self.addEventListener('push', e => {
+  let d = {}; try { d = e.data ? e.data.json() : {}; } catch (x) { d = { title: 'PPC', body: e.data ? e.data.text() : '' }; }
+  const opts = { body: d.body || '', icon: 'icons/icon-192.png', badge: 'icons/badge-96.png', tag: d.tag || undefined, renotify: !!d.tag, data: { url: d.url || './' }, lang: 'es' };
+  e.waitUntil(Promise.all([
+    self.registration.showNotification(d.title || 'PPC Training Lab', opts),
+    self.navigator && self.navigator.setAppBadge ? self.navigator.setAppBadge().catch(() => {}) : Promise.resolve()
+  ]));
+});
+self.addEventListener('notificationclick', e => {
+  e.notification.close();
+  const target = new URL((e.notification.data && e.notification.data.url) || './', self.registration.scope);
+  const hash = target.hash || '';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+    const c = list.find(w => w.url.startsWith(self.registration.scope)) || list[0];
+    if (c) { c.postMessage({ ppcNav: hash }); return c.focus ? c.focus() : c; }
+    return self.clients.openWindow(self.registration.scope + hash);
+  }));
 });
