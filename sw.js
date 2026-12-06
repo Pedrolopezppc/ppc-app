@@ -1,6 +1,6 @@
 /* PPC App · service worker: la app abre al instante y funciona aunque la conexión sea mala.
    Los datos (Supabase) nunca se guardan aquí: siempre van y vienen del servidor. */
-const VERSION = '202612041622';
+const VERSION = '202612061545';
 const CACHE = 'ppc-' + VERSION;
 const CORE = ['./', 'index.html', 'config.js', 'manifest.webmanifest', 'icons/logo.png', 'icons/brand.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/favicon-32.png', 'icons/badge-96.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting())); });
