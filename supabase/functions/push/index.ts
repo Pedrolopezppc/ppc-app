@@ -164,6 +164,12 @@ async function handle(req) {
     const subs = await rpc('push_srv_subs', { p_coach: me.id, p_athletes: [aid], p_role: 'athlete' });
     return json(await sendAll(subs, { title, body, url: APP + '#ath=plan', tag: 'ppc-plan' }));
   }
+  if (kind === 'comment') {
+    const aid = String(b.aid || ''); const own = await rpc('push_srv_own', { p_coach: me.id, p_athletes: [aid] }); if (!own.length) return json({ error: 'athlete' }, 403);
+    const subs = await rpc('push_srv_subs', { p_coach: me.id, p_athletes: [aid], p_role: 'athlete' });
+    const txt = String(b.text || '').replace(/\s+/g, ' ').trim();
+    return json(await sendAll(subs, { title: 'Mensaje de tu entrenador', body: `«${String(b.name || 'Sesión').slice(0, 60)}»: ${txt.slice(0, 160)}${txt.length > 160 ? '…' : ''}`, url: APP + '#ath=historial', tag: 'ppc-msg' }));
+  }
   if (kind === 'remind') {
     const aids = (Array.isArray(b.aids) ? b.aids : []).map(String).slice(0, 200); const what = b.what === 'log' ? 'log' : 'well';
     const own = await rpc('push_srv_own', { p_coach: me.id, p_athletes: aids }); const ok = own.map(x => x.id); if (!ok.length) return json({ sent: 0, devices: 0, athletes: 0, reached: [] });
@@ -181,11 +187,34 @@ async function handle(req) {
 }
 async function cron() {
   const t = madrid(); const out = { date: t.date, hour: t.hour, well: 0, month: 0 };
+  // Mañana: bienestar (si no lo ha hecho) y sesión del día, en un único aviso por deportista
   const due = await rpc('push_srv_well', { p_date: t.date, p_hour: t.hour });
-  for (const x of due) {
+  const tod = await rpc('push_srv_today', { p_date: t.date, p_hour: t.hour }).catch(() => []);
+  const key = x => x.coach_id + ':' + x.athlete_id; const W = new Map(due.map(x => [key(x), x])); const T2 = new Map(tod.map(x => [key(x), x]));
+  for (const k of new Set([...W.keys(), ...T2.keys()])) {
+    const w = W.get(k), s = T2.get(k); const x = w || s; const names = s ? (s.names || []).filter(Boolean) : [];
     const subs = await rpc('push_srv_subs', { p_coach: x.coach_id, p_athletes: [x.athlete_id], p_role: 'athlete' });
-    const r = await sendAll(subs, { title: 'Buenos días' + (x.name ? ', ' + x.name : ''), body: '¿Cómo te has levantado? Rellena tu cuestionario de bienestar (1 minuto).', url: APP + '#ath=bienestar', tag: 'ppc-well', ttl: 6 * 3600 });
-    out.well += r.sent;
+    const hi = 'Buenos días' + (x.name ? ', ' + x.name : '');
+    const msg = s && names.length
+      ? { title: `${hi} · hoy toca ${names.length > 1 ? names.length + ' sesiones' : 'entrenar'}`, body: `${names.slice(0, 3).join(' · ')}${w ? '\nAntes, rellena tu cuestionario de bienestar (1 minuto).' : ''}`, url: APP + (w ? '#ath=bienestar' : '#ath=plan'), tag: 'ppc-today', ttl: 10 * 3600 }
+      : { title: hi, body: '¿Cómo te has levantado? Rellena tu cuestionario de bienestar (1 minuto).', url: APP + '#ath=bienestar', tag: 'ppc-well', ttl: 6 * 3600 };
+    const r = await sendAll(subs, msg); out.well += r.sent;
+  }
+  // Lunes a las 8:00: resumen de la semana anterior para cada entrenador
+  const dow = new Date(t.date + 'T12:00:00Z').getUTCDay();
+  if (dow === 1 && t.hour === 8) {
+    const mon = new Date(t.date + 'T12:00:00Z'); mon.setUTCDate(mon.getUTCDate() - 7); const sun = new Date(mon); sun.setUTCDate(sun.getUTCDate() + 6);
+    const iso = d => d.toISOString().slice(0, 10);
+    const rows = await rpc('push_srv_week', { p_from: iso(mon), p_to: iso(sun) }).catch(() => []);
+    out.week = 0;
+    for (const w of rows) {
+      const subs = await rpc('push_srv_subs', { p_user: w.coach_id, p_role: 'coach' }); if (!subs.length) continue;
+      const pct = w.planned ? Math.round(w.done / w.planned * 100) : null;
+      const L = [`Sesiones: ${w.done}/${w.planned}${pct != null ? ' (' + pct + ' %)' : ''}`, `Bienestar: ${w.well_ath}/${w.athletes} deportistas lo rellenaron`];
+      if (w.pain) L.push(`${w.pain} cuestionario${w.pain > 1 ? 's' : ''} con molestias`);
+      if (w.drafts_next) L.push(`${w.drafts_next} sesión${w.drafts_next > 1 ? 'es' : ''} en borrador esta semana (sin publicar)`);
+      const r = await sendAll(subs, { title: 'Resumen de la semana pasada', body: L.join('\n'), url: APP + '#panel', tag: 'ppc-week' }); out.week += r.sent;
+    }
   }
   if (t.day === 1 && t.hour === 9) {
     const d = new Date(Date.UTC(+t.ym.slice(0, 4), +t.ym.slice(5, 7) - 2, 1)); const prev = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
