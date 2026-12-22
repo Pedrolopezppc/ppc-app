@@ -5,7 +5,7 @@
 //   inbox   → (deportista) avisa a su entrenador de los registros que acaba de enviar
 //   plan    → (entrenador) avisa a un deportista de sesiones nuevas o cambiadas {aid, items:[{name,date,mod}]}
 //   remind  → (entrenador) recordatorio a deportistas {aids:[...], what:'well'|'log', pending:{aid:[nombres]}}
-//   cron    → cada hora: bienestar de la mañana y aviso mensual de informes (sin usuario; no envía nada que no toque)
+//   cron    → cada hora: bienestar de la mañana, sesiones sin registrar (21:00) y aviso mensual de informes (sin usuario; no envía nada que no toque)
 // Desplegar con «Verify JWT» desactivado (el cron llama sin usuario); el usuario se comprueba aquí con su token.
 const SB = Deno.env.get('SUPABASE_URL');
 const SRK = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
@@ -116,6 +116,14 @@ function inboxMsg(row) {
     if (p.c) L.push('«' + String(p.c).slice(0, 120) + '»');
     warn = tot <= 12 || +p.f <= 2 || +p.pain >= 2;
   } else if (p.t === 'v') { title = `${who} · vídeo nuevo`; L.push(p.sn ? 'Sesión: ' + p.sn : 'Te ha enviado un vídeo'); if (p.c) L.push('«' + String(p.c).slice(0, 120) + '»'); }
+  else if (p.t === 'r' && p.g === 'chg') {
+    const WHY = { dia: 'no puede ese día', mat: 'no tiene el material', mol: 'tiene molestias', tiempo: 'tiene menos tiempo', otro: 'otro motivo' };
+    title = `⚠ ${who} · pide un cambio`; L.push(`${p.gn || 'Sesión'}: ${WHY[p.why] || 'quiere cambiarla'}`);
+    if (p.nd) L.push('Le vendría mejor el ' + dayLbl(p.nd, madrid().date));
+    if (p.c) L.push('«' + String(p.c).slice(0, 120) + '»');
+    if (p.gs) url = APP + '#sesion-' + encodeURIComponent(p.gs);
+    return { title, body: L.join('\n'), url, tag: 'ppc-chg-' + row.athlete_id + '-' + (p.gs || ''), warn: true };
+  }
   else if (p.t === 'd') { title = `${who} · registro de dieta`; L.push('Ha registrado cómo fue su alimentación'); }
   else if (p.t === 'e') { title = `${who} · entrevista inicial`; L.push('Ha respondido la entrevista'); }
   else { title = `${who} · respuesta nueva`; }
@@ -214,6 +222,16 @@ async function cron() {
       if (w.pain) L.push(`${w.pain} cuestionario${w.pain > 1 ? 's' : ''} con molestias`);
       if (w.drafts_next) L.push(`${w.drafts_next} sesión${w.drafts_next > 1 ? 'es' : ''} en borrador esta semana (sin publicar)`);
       const r = await sendAll(subs, { title: 'Resumen de la semana pasada', body: L.join('\n'), url: APP + '#panel', tag: 'ppc-week' }); out.week += r.sent;
+    }
+  }
+  // Noche (21:00): sesiones de hoy y de ayer que el deportista aún no ha registrado
+  if (t.hour === 21) {
+    const rows = await rpc('push_srv_unlogged', { p_date: t.date }).catch(() => []); out.log = 0;
+    for (const x of rows) {
+      const names = (x.names || []).filter(Boolean); if (!names.length) continue;
+      const subs = await rpc('push_srv_subs', { p_coach: x.coach_id, p_athletes: [x.athlete_id], p_role: 'athlete' });
+      const r = await sendAll(subs, { title: '¿Cómo te ha ido?', body: `${x.name ? x.name + ', te' : 'Te'} falta registrar: ${names.slice(0, 3).join(' · ')}${names.length > 3 ? '…' : ''}. Anótalo en un minuto.`, url: APP + '#ath=plan', tag: 'ppc-log', ttl: 12 * 3600 });
+      out.log += r.sent;
     }
   }
   if (t.day === 1 && t.hour === 9) {
